@@ -605,6 +605,8 @@ void dnn_mem_t::memset(int value, size_t size, int buffer_index) const {
                 return;
             }
         }
+#else
+        assert(!"unsupported GPU runtime");
 #endif
     }
     if (is_cpu(engine_)) {
@@ -1070,6 +1072,21 @@ static int cleanup_opencl(
     return OK;
 }
 
+static int cleanup_ze(
+        const dnnl_engine_t &engine, const std::vector<void *> &data) {
+#if DNNL_GPU_RUNTIME == DNNL_RUNTIME_ZE
+    // switch (memory_kind) {
+    //     case memory_kind_ext_t::usm_device:
+    //     case memory_kind_ext_t::usm_shared:
+    //         for (void *p : data)
+    //             dnnl::impl::xpu::ocl::usm::free(engine, p);
+    //         break;
+    //     default: break;
+    // }
+#endif
+    return OK;
+}
+
 int dnn_mem_t::cleanup() {
     if (!active_) return OK;
     if (!has_bench_mode_modifier(mode_modifier_t::no_ref_memory)) unmap();
@@ -1077,7 +1094,8 @@ int dnn_mem_t::cleanup() {
     // Unregister device memory.
     // Done it here to account memory allocated inside the library for
     // correspondent memory objects.
-    if (is_sycl_engine(engine_) || is_opencl_engine(engine_)) {
+    if (is_sycl_engine(engine_) || is_opencl_engine(engine_)
+            || is_ze_engine(engine_)) {
         const int nhandles = query_md_num_handles(md_);
         std::vector<void *> handles(nhandles);
         for (int i = 0; i < nhandles; i++) {
@@ -1094,6 +1112,8 @@ int dnn_mem_t::cleanup() {
             SAFE(cleanup_sycl(engine_, data_), CRIT);
         } else if (is_opencl_engine(engine_)) {
             SAFE(cleanup_opencl(engine_, data_), CRIT);
+        } else if (is_ze_engine(engine_)) {
+            SAFE(cleanup_ze(engine_, data_), CRIT);
         } else {
             for (void *p : data_)
                 zfree(p);

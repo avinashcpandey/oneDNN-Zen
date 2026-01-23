@@ -169,27 +169,31 @@ struct destroy_traits;
 
 template <>
 struct destroy_traits<ze_context_handle_t> {
-    static void destroy(ze_context_handle_t t) { xpu::ze::zeContextDestroy(t); }
+    static void destroy(ze_context_handle_t t) {
+        (void)xpu::ze::zeContextDestroy(t);
+    }
 };
 
 template <>
 struct destroy_traits<ze_event_handle_t> {
     static void destroy(ze_event_handle_t t) {
-        xpu::ze::zeEventHostSynchronize(t, UINT64_MAX);
-        xpu::ze::zeEventDestroy(t);
+        (void)xpu::ze::zeEventHostSynchronize(t, UINT64_MAX);
+        (void)xpu::ze::zeEventDestroy(t);
     }
 };
 
 template <>
 struct destroy_traits<ze_event_pool_handle_t> {
     static void destroy(ze_event_pool_handle_t t) {
-        xpu::ze::zeEventPoolDestroy(t);
+        (void)xpu::ze::zeEventPoolDestroy(t);
     }
 };
 
 template <>
 struct destroy_traits<ze_module_handle_t> {
-    static void destroy(ze_module_handle_t t) { xpu::ze::zeModuleDestroy(t); }
+    static void destroy(ze_module_handle_t t) {
+        (void)xpu::ze::zeModuleDestroy(t);
+    }
 };
 
 template <typename T>
@@ -213,10 +217,10 @@ private:
     }
 };
 
-xpu::device_uuid_t get_device_uuid(const ze_device_handle_t device);
-status_t get_device_index(size_t *index, const ze_device_handle_t device);
-std::string get_kernel_name(const ze_kernel_handle_t kernel);
-ze_memory_type_t get_pointer_type(const ze_context_handle_t, const void *ptr);
+xpu::device_uuid_t get_device_uuid(ze_device_handle_t device);
+status_t get_device_index(size_t *index, ze_device_handle_t device);
+std::string get_kernel_name(ze_kernel_handle_t kernel);
+ze_memory_type_t get_pointer_type(ze_context_handle_t, const void *ptr);
 
 } // namespace ze
 } // namespace xpu
