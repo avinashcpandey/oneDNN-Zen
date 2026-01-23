@@ -143,6 +143,14 @@ enum class COffset {
     Pre,        // C offset before all other updates (bias).
 };
 
+// Quantization dimension type.
+enum class qDimType {
+    None,          // 0 dim, no quant along this dim.
+    NoBcast,       // Group Size 1 / No group, qdim D along this dim.
+    PartialBcast,  // Dim > Group > 1, qdim D/G along this dim.
+    FullBcast,     // Dim == Group, qdim 1 along this dim.
+};
+
 // Batch mode.
 enum class BatchMode {
     None, Strided, Nonstrided, Variable
@@ -184,6 +192,10 @@ struct GEMMProblem : public CommonProblem {
     int aqGroupM = 0, aqGroupK = 0;                 // Group sizes for A quantization parameters (offsets and scales)
     int bqGroupN = 0, bqGroupK = 0;                 // Group sizes for B quantization parameters (offsets and scales)
     int cqGroupM = 0, cqGroupN = 0;                 // Group sizes for C quantization parameters (offsets and scales)
+
+    qDimType aqTypeM = qdimType::None, aqTypeK = qdimType::None;                 // Type sizes for A quantization parameters (offsets and scales)
+    qDimType bqTypeN = qdimType::None, bqTypeK = qdimType::None;                 // Type sizes for B quantization parameters (offsets and scales)
+
     COffset cOffset = COffset::None;                // C offset mode.
     BatchMode batch = BatchMode::None;              // Batch mode.
     int batchDims = 0;                              // # of batch dimensions (strided batch only).
