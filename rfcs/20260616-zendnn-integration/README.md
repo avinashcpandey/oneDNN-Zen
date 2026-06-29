@@ -12,8 +12,9 @@ gate is tuned to engage on AMD CPUs with AVX-512 support (the Zen4
 microarchitecture and later), where it delivers optimal performance.
 Build-time gating: `DNNL_X64_USE_ZEN=ON` (default OFF). Runtime dispatch is
 decided automatically by CPU detection inside each `pd_t::init()`; there is no
-runtime env var. ZenDNN registers as one entry in oneDNN's existing
-per-primitive `impl_list`; on non-AMD x86 systems, or for any unsupported
+runtime env var. ZenDNN registers as additional entries in oneDNN's existing
+per-primitive impl lists (one per supported primitive); on non-AMD x86 systems,
+or for any unsupported
 configuration, the existing oneDNN impls run through the standard
 `status::unimplemented` fall-through, so behaviour on other x86 CPUs is
 unchanged. **No public API changes.** A working proof-of-concept of MatMul
@@ -21,14 +22,16 @@ fp32 / bf16 with Reorder is available on the
 [`zendnn-onednn-integration`](https://github.com/amd/oneDNN-Zen/tree/zendnn-onednn-integration)
 branch of the oneDNN-Zen repository.
 
-The motivation is grounded in measured performance: **ZenDNN delivers leading
-CPU performance on AMD CPUs today**, with up to **~30% higher throughput** than
-the stock oneDNN path on Zen-class CPUs across representative MatMul /
-LLM-inference workloads, and it ships in production through
-[zentorch](https://github.com/amd/ZenDNN-pytorch-plugin). Bringing it into
-oneDNN through this module is what gives every oneDNN consumer (PyTorch,
-TensorFlow, ONNX Runtime, vLLM, ...) the same AMD-CPU performance they would
-otherwise have to integrate ZenDNN separately to get.
+The motivation is grounded in ZenDNN's existing, production-measured
+performance: **ZenDNN already delivers leading CPU performance on AMD CPUs
+today**, with up to **~30% higher throughput** than the stock oneDNN path on
+Zen-class CPUs across representative MatMul / LLM-inference workloads, as
+shipped in production through
+[zentorch](https://github.com/amd/ZenDNN-pytorch-plugin). The goal of this work
+is to bring that same AMD-CPU advantage to every oneDNN consumer (PyTorch,
+TensorFlow, ONNX Runtime, vLLM, ...) without each having to integrate ZenDNN
+separately; the integration's own throughput is validated at the model level
+(vLLM + benchdnn) before each production PR (§4.5).
 
 ---
 
@@ -97,7 +100,7 @@ Guidelines](../../../CONTRIBUTING.md#library-functionality-guidelines):
 | Criterion | How |
 |---|---|
 | **Performance** | The PoC already brings ZenDNN's optimised dispatch under oneDNN's MatMul primitive. Performance is validated at model level via vLLM and benchdnn before each production PR. |
-| **Generality** | Works through oneDNN's standard primitive API. PyTorch, TensorFlow, ONNX Runtime, vLLM: every consumer that already calls oneDNN benefits with no integration work. |
+| **Generality** | Works through oneDNN's standard primitive API. PyTorch, TensorFlow, ONNX Runtime, vLLM: every consumer that already calls oneDNN benefits with no source-code change — only a build-time opt-in (`DNNL_X64_USE_ZEN=ON` plus the ZenDNN dependency). |
 
 ## 2. Goals and Non-Goals
 
@@ -406,8 +409,10 @@ intended path for repeated-weight inference.
 This module adds: one CMake option (default OFF), new impl classes under
 `src/cpu/x64/zen64/`, one extra entry in the relevant per-primitive impl
 list(s). **No new
-headers in `include/oneapi/dnnl/`, no new C entry points, no new C++ classes, no
-new public enum values.** (The internal `format_kind::zen_packed` of §3.7 is not
+headers in `include/oneapi/dnnl/`, no new C entry points, no new public C++
+classes, no new public enum values.** (The `zen64` impl classes such as
+`zen_matmul_t` / `zen_reorder_t` are internal, and the internal
+`format_kind::zen_packed` of §3.7 is not
 part of the public API.) A user program built against today's `libdnnl.so`
 continues
 to link and run unchanged when `libdnnl.so` is rebuilt with
@@ -483,6 +488,69 @@ to the native oneDNN implementation.
 - **CPU.** AMD with AVX-512, i.e. Zen4 and later (§3.5); other CPUs fall
   through to the existing oneDNN impls.
 
+### 3.12 Feature scope (first PR)
+
+A consolidated view of exactly what the `zen64` path covers in the first PR.
+Anything outside this set returns `status::unimplemented` and the native oneDNN
+impl runs (§3.5, §4.4).
+
+| Area | In scope (first PR) |
+|---|---|
+| Operators | MatMul, plus a Reorder for weight prepack |
+| Data types | FP32; BF16; BF16 inputs → FP32 output |
+| Layouts | 2D, stride-aware (plus opaque `zen_packed` weights, §3.7) |
+| Bias | Supported (`check_bias()` in `pd_t::init()`) |
+| Fusions / post-ops | MatMul post-ops: `sum`, `eltwise` (relu, gelu_tanh, gelu_erf, tanh, logistic/sigmoid, swish), and `binary` (add, mul) |
+| Target CPU | AMD with AVX-512 (Zen4 and later) |
+| ZenDNN backend | AOCL-DLP MatMul only |
+
+Anything not listed above is handled by native oneDNN: feature gaps
+(convolution, BMM/SDPA, FP16/INT8/INT4, batched shapes, other ZenDNN backends)
+are planned for follow-up PRs, while non-AMD / non-AVX-512 CPUs are a permanent
+runtime fallback and never a `zen64` target.
+
+**No x86-64 branching.** `zen64` is one additional entry in oneDNN's normal
+per-primitive dispatch list (§3.4), not a parallel integration path. Frameworks
+keep calling the same `dnnl::matmul`; there is no separate x86-64 code path for
+them to maintain, and on any unsupported configuration the existing impl runs
+unchanged.
+
+### 3.13 Framework integration and compatibility
+
+**Default-on in frameworks (e.g. PyTorch)?** Not as part of this work. ZenDNN is
+a build-time opt-in (`DNNL_X64_USE_ZEN`, default OFF), so a default framework
+build is unchanged. Whether a framework enables it — now or in the future — is a
+separate framework-side decision outside the scope of this RFC.
+
+**Build-time enablement vs. AMD/Intel selection.** The build never distinguishes
+AMD from Intel — that choice is made at runtime, not build time. The build only
+decides whether ZenDNN is *wanted/available*: `DNNL_X64_USE_ZEN=ON` is set by
+intent or availability (an AMD-targeted build, or auto-on when the `zendnnl`
+package is found via `ZENDNNROOT`); otherwise it stays OFF and byte-identical to
+today. A single x86-64 build then works everywhere: `zen64` engages only on
+AMD + AVX-512 (Zen4+) and returns `status::unimplemented` on Intel (and on
+non-AVX-512 AMD), so the native oneDNN kernel runs there. Per-CPU activation is
+automatic at runtime (§3.3, §3.5).
+
+**Fused operations (e.g. conv+relu).** ZenDNN MatMul supports `sum`, `eltwise`
+(relu, gelu_tanh, gelu_erf, tanh, logistic/sigmoid, swish), and `binary` (add,
+mul) post-ops. Convolution — and therefore conv+relu — is not in scope;
+anything `zen64` does not implement falls back to the native oneDNN impl. That
+fallback is the **permanent design**, not a temporary shim: coverage expands in
+follow-up PRs without changing the fallback contract.
+
+**Framework-side performance penalty.** None on the execute path. The only added
+cost is a single cheap dispatch check at primitive-descriptor creation, which
+bails out fast on non-AMD / unsupported configurations and is amortized by the
+primitive cache.
+
+**Primitive cache / iDeep compatibility.** `zen64` uses the standard
+`primitive_t` / `pd_t` contract — no separate cache, no change to the
+primitive-descriptor key, no public-API change. It is simply another impl behind
+the same descriptor, so existing caching — including the Intel PyTorch team's
+iDeep primitive caching for x86-64 — keeps working and its cache keys stay
+valid.
+
 ## 4. First PR — Scope and Acceptance Criteria
 
 ### 4.1 ZenDNN library integration in build infra
@@ -514,7 +582,10 @@ to the native oneDNN implementation.
   (`cpu_reorder_regular_f32_f32.cpp`, `cpu_reorder_regular_f32_bf16.cpp`,
   `cpu_reorder_regular_bf16.cpp`) covering ZenDNN-preferred weight layouts
   (enables the ahead-of-time weight reorder / prepack).
-- Standard fused MatMul post-ops at parity with `brgemm_matmul_t`.
+- Fused MatMul post-ops: `sum`, `eltwise` (relu, gelu_tanh, gelu_erf, tanh,
+  logistic/sigmoid, swish), and `binary` (add, mul). Any other post-op is
+  rejected in `pd_t::init()` so the native impl handles it.
+- Bias supported (validated via `check_bias()` in `pd_t::init()`).
 - **Done-when:** `dnnl::matmul` shows `zendnn:matmul:f32|bf16:amd` in verbose;
   reorder shows `zendnn:reorder:...:amd`.
 
